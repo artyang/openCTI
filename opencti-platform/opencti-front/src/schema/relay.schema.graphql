@@ -1453,6 +1453,7 @@ type Settings implements InternalObject & BasicObject & ThemeSettings & IntlSett
   xtm_hub_registration_date: DateTime
   xtm_hub_registration_status: XTMHubRegistrationStatus
   xtm_hub_backend_is_reachable: Boolean
+  xtm_hub_available_news_feed_types: [String!]
   platform_ai_enabled: Boolean!
   platform_ai_type: String
   platform_ai_model: String
@@ -1753,6 +1754,7 @@ type User implements BasicObject & InternalObject {
   submenu_show_icons: Boolean
   submenu_auto_collapse: Boolean
   monochrome_labels: Boolean
+  unsubscribed_news_feed_types: [String!]
   editContext: [EditUserContext!]
   creator: Creator
 }
@@ -1799,6 +1801,7 @@ type MeUser implements BasicObject & InternalObject {
   submenu_show_icons: Boolean
   submenu_auto_collapse: Boolean
   monochrome_labels: Boolean
+  unsubscribed_news_feed_types: [String!]
   can_manage_sensitive_config: Boolean
   draftContext: DraftWorkspace
 }
@@ -1834,6 +1837,7 @@ input UserAddInput {
   submenu_show_icons: Boolean
   submenu_auto_collapse: Boolean
   monochrome_labels: Boolean
+  unsubscribed_news_feed_types: [String!]
   groups: [ID!]
   user_confidence_level: ConfidenceLevelInput
   prevent_default_groups: Boolean
@@ -3416,7 +3420,7 @@ input NoteAddInput {
   x_opencti_stix_ids: [StixId]
   attribute_abstract: String
 
-  "*Constraints:*\n* Minimal length: `2`\n"
+  "*Constraints:*\n* Minimal length: `2`\n* Must match format: `not-blank`\n"
   content: String!
   authors: [String]
   note_types: [String]
@@ -4206,7 +4210,7 @@ input IndividualAddInput {
   stix_id: StixId
   x_opencti_stix_ids: [StixId]
 
-  "*Constraints:*\n* Minimal length: `2`\n* Must match format: `not-blank`\n"
+  "*Constraints:*\n* Minimal length: `1`\n* Must match format: `not-blank`\n"
   name: String!
   description: String
   contact_information: String
@@ -9589,7 +9593,6 @@ type Query {
   stixCoreObjectOrStixCoreRelationship(id: String!): StixCoreObjectOrStixCoreRelationship
   workflowDefinition(entityType: String!): WorkflowSchema
   workflowInstance(entityId: String!): WorkflowInstance
-  allowedNextStatuses(entityId: String!): [Status!]!
   allowedTransitions(entityId: String!): [WorkflowTransition!]!
   csvMapperTest(configuration: String!, content: String!): CsvMapperTestResult @deprecated(reason: "[>=6.4 & <6.7]. Use `csvMapperTest mutation`.")
   channel(id: String!): Channel
@@ -9668,6 +9671,7 @@ type Query {
   playbooks(first: Int, after: ID, orderBy: PlaybooksOrdering, orderMode: OrderingMode, filters: FilterGroup, search: String): PlaybookConnection
   playbookComponents: [PlaybookComponent]!
   playbooksForEntity(id: String!): [Playbook]
+  playbookManagerInfo: PlaybookManager
   ingestionRss(id: String!): IngestionRss
   ingestionRsss(first: Int, after: ID, orderBy: IngestionRssOrdering, orderMode: OrderingMode, filters: FilterGroup, includeAuthorities: Boolean, search: String): IngestionRssConnection
   ingestionRssAddInputFromImport(file: Upload!): IngestionRssAddInputFromImport!
@@ -9930,6 +9934,11 @@ type MappedEntity {
   isEntityInContainer: Boolean!
 }
 
+enum InconsistencyCleaningType {
+  ALL
+  REF_DUPLICATE_CLEAN
+}
+
 type StixCoreObjectEditMutations {
   delete: ID
   relationAdd(input: StixRefRelationshipAddInput!): StixRefRelationship
@@ -9948,6 +9957,7 @@ type StixCoreObjectEditMutations {
   exportAsk(input: ExportAskInput!): [File!]
   exportPush(file: Upload!): Boolean
   removeFromDraft: ID
+  cleanInconsistency(cleaningTypes: [InconsistencyCleaningType!]!): Boolean
 }
 
 input StixDomainObjectFileEditInput {
@@ -10405,7 +10415,10 @@ type Mutation {
   stixSightingRelationshipEdit(id: ID!): StixSightingRelationshipEditMutations
   workflowDefinitionSet(entityType: String!, definition: String!): EntitySetting
   workflowDefinitionDelete(entityType: String!): EntitySetting
-  triggerWorkflowEvent(entityId: String!, eventName: String!): WorkflowTriggerResult!
+  triggerWorkflowEvent(entityId: String!, eventName: String!, comment: String, runtimeParams: JSON): WorkflowTriggerResult!
+  retryPendingWorkflowTransitionActions(entityId: String!): WorkflowTriggerResult!
+  clearWorkflowPendingState(entityId: String!): WorkflowInstance!
+  reportWorkflowAsyncActionResult(workflowInstanceId: String!, workflowActionId: String!, status: String!, error: String): Boolean
   channelAdd(input: ChannelAddInput!): Channel
   channelDelete(id: ID!): ID
   channelFieldPatch(id: ID!, input: [EditInput]!, commitMessage: String, references: [String]): Channel
@@ -10717,6 +10730,12 @@ enum WorkflowActionMode {
   async
 }
 
+enum WorkflowExecutionStatus {
+  pending
+  completed
+  error
+}
+
 type WorkflowActionConfig {
   type: String!
   params: JSON
@@ -10730,11 +10749,14 @@ type WorkflowSerializedState {
 }
 
 type WorkflowSerializedTransition {
-  from: String!
+  from: [String!]!
   to: String!
   event: String!
   actions: [WorkflowActionConfig!]
+  asyncActions: [WorkflowActionConfig!]
+  syncActions: [WorkflowActionConfig!]
   conditions: JSON
+  comment: String
 }
 
 type WorkflowSchema {
@@ -10771,6 +10793,32 @@ type EntitySetting implements InternalObject & BasicObject {
   requestAccessConfiguration: RequestAccessConfiguration
 }
 
+type WorkflowActionError {
+  timestamp: DateTime
+  message: String!
+  source: String
+}
+
+type WorkflowPendingAsyncAction {
+  id: ID!
+  workId: String!
+  type: String!
+  status: String!
+  processedCount: Int
+  expectedCount: Int
+  startedAt: DateTime
+  lastActivityAt: DateTime
+  errors: [WorkflowActionError!]
+}
+
+type WorkflowPendingTransition {
+  event: String!
+  toState: String!
+  triggeredAt: DateTime!
+  asyncActions: [WorkflowPendingAsyncAction!]!
+  syncActions: [WorkflowActionConfig!]
+}
+
 type WorkflowTriggerResult {
   success: Boolean!
   newState: String
@@ -10778,13 +10826,26 @@ type WorkflowTriggerResult {
   status: Status
   instance: WorkflowInstance
   entity: BasicObject
+  executionStatus: WorkflowExecutionStatus
+  pendingTransition: WorkflowPendingTransition
 }
 
 type WorkflowTransition {
   event: String!
   toState: String!
   toStatus: Status
+  comment: String
   actions: [String!]
+  requiresShareOrganizationInput: Boolean
+  requiresUnshareOrganizationInput: Boolean
+}
+
+type WorkflowLastHistoryEntry {
+  state: String!
+  event: String!
+  user_id: String!
+  timestamp: String!
+  comment: String
 }
 
 type WorkflowInstance {
@@ -10792,6 +10853,10 @@ type WorkflowInstance {
   currentState: String!
   currentStatus: Status
   allowedTransitions: [WorkflowTransition!]!
+  lastHistoryEntry: WorkflowLastHistoryEntry
+  pendingStatus: WorkflowExecutionStatus
+  pendingError: String
+  pendingTransition: WorkflowPendingTransition
 }
 
 type DraftWorkspace implements InternalObject & BasicObject {
@@ -13547,6 +13612,17 @@ type PlaybookConnection {
 type PlaybookEdge {
   cursor: String!
   node: Playbook!
+}
+
+type PlaybookManager {
+  activated: Boolean!
+  lastProcessedEventId: String
+  lastProcessedEventDate: DateTime
+  lastStreamEventId: String
+  lastStreamEventDate: DateTime
+  firstStreamEventId: String
+  firstStreamEventDate: DateTime
+  managerInGoodHealth: Boolean
 }
 
 input PlaybookAddInput {
@@ -16422,6 +16498,7 @@ enum RetentionRuleScope {
   knowledge
   file
   workbench
+  history
 }
 
 enum RetentionUnit {

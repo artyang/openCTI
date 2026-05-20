@@ -1,7 +1,7 @@
-import type { Node, Edge } from 'reactflow';
-import { SubTypeWorkflowQuery$data, WorkflowActionMode } from '../__generated__/SubTypeWorkflowQuery.graphql';
+import type { Edge, Node } from 'reactflow';
 import { AuthorizedMemberOption } from '../../../../../utils/authorizedMembers';
 import type { FilterGroup } from '../../../../../utils/filters/filtersHelpers-types';
+import { SubTypeWorkflowQuery$data, WorkflowActionMode } from '../__generated__/SubTypeWorkflowQuery.graphql';
 
 export type Condition = { field: string; operator: string; value: string }
   | { type: string };
@@ -19,10 +19,15 @@ export type Status = {
   onExit?: Action[];
 };
 
+export type CommentMode = 'disable' | 'allowed' | 'required';
+
 export type Transition = {
   event: string;
   actions?: Action[];
+  asyncActions?: Action[];
+  syncActions?: Action[];
   conditions?: { filters: FilterGroup };
+  comment?: CommentMode;
 };
 
 export const NEW_EVENT_NAME = 'NEW_EVENT';
@@ -47,6 +52,8 @@ export enum WorkflowDataType {
 export enum WorkflowActionType {
   updateAuthorizedMembers = 'updateAuthorizedMembers',
   validateDraft = 'validateDraft',
+  shareWithOrganizations = 'shareWithOrganizations',
+  unshareFromOrganizations = 'unshareFromOrganizations',
 }
 
 export const NODE_SIZE = { width: 160, height: 50 };
@@ -58,7 +65,11 @@ const formatActions = (actions: Action[] = []) => {
         type,
         mode,
         params: { authorized_members: (params as { authorized_members: AuthorizedMemberOption[] }).authorized_members
-          .map(({ value, accessRight }) => ({ id: value, access_right: accessRight })) },
+          .map(({ value, accessRight, groupsRestriction }) => ({
+            id: value,
+            access_right: accessRight,
+            groups_restriction_ids: groupsRestriction?.map((g) => g.value) ?? [],
+          })) },
       };
     }
     if (type === 'validateDraft') {
@@ -67,7 +78,32 @@ const formatActions = (actions: Action[] = []) => {
         mode,
       };
     }
-  });
+    if (type === 'shareWithOrganizations') {
+      const orgIds = ((params as { organizations?: (string | { value: string })[] })?.organizations ?? []).map((o) => (typeof o === 'string' ? o : o.value));
+      return {
+        type: 'asyncBulkAction',
+        mode: 'async' as const,
+        params: {
+          scope: 'KNOWLEDGE',
+          actions: [{ type: 'SHARE', context: { values: orgIds } }],
+          failOnAnyError: true,
+        },
+      };
+    }
+    if (type === 'unshareFromOrganizations') {
+      const orgIds = ((params as { organizations?: (string | { value: string })[] })?.organizations ?? []).map((o) => (typeof o === 'string' ? o : o.value));
+      return {
+        type: 'asyncBulkAction',
+        mode: 'async' as const,
+        params: {
+          scope: 'KNOWLEDGE',
+          actions: [{ type: 'UNSHARE', context: { values: orgIds } }],
+          failOnAnyError: true,
+        },
+      };
+    }
+    return undefined;
+  }).filter(Boolean);
 };
 
 const transformToWorkflowDefinition = (
@@ -90,34 +126,37 @@ const transformToWorkflowDefinition = (
   // 2. Extract transitions
   const transitions = nodes.flatMap((node) => {
     if (node.type === WorkflowNodeType.transition) {
-      const { event, conditions = {}, actions = [] } = node.data;
+      const { event, conditions = {}, actions = [], comment, asyncActions = [], syncActions = [] } = node.data;
 
       // Find ALL incoming edges (From Status -> This Transition)
       const incomingEdges = edges.filter((e) => e.target === node.id);
       // Find ALL outgoing edges (This Transition -> To Status)
       const outgoingEdges = edges.filter((e) => e.source === node.id);
 
-      // Create a transition entry for every possible path through this node
-      // This handles: Multiple Sources -> 1 Transition -> Multiple Targets
-      if (outgoingEdges.length > 0) {
-        return incomingEdges.flatMap((inEdge) =>
-          outgoingEdges.map((outEdge) => ({
-            from: nodes.find((n) => n.id === inEdge.source)?.data.statusTemplate.id,
-            to: nodes.find((n) => n.id === outEdge.target)?.data.statusTemplate.id || null,
-            event,
-            conditions,
-            actions: formatActions(actions),
-          })),
-        );
-      }
-      // Multiple Sources -> 1 Transition -> (no target)
-      return incomingEdges.map((inEdge) => ({
-        from: nodes.find((n) => n.id === inEdge.source)?.data.statusTemplate.id,
-        to: null as string | null,
+      // Collect all source state IDs
+      const fromStates = incomingEdges
+        .map((inEdge) => nodes.find((n) => n.id === inEdge.source)?.data.statusTemplate.id)
+        .filter(Boolean) as string[];
+
+      const actionPayload = {
         event,
         conditions,
         actions: formatActions(actions),
-      }));
+        comment,
+        asyncActions: formatActions(asyncActions),
+        syncActions: formatActions(syncActions),
+      };
+
+      // Fan out: one SerializedTransition per (from, to) pair.
+      // SerializedTransition.from is always a single string — never an array —
+      // so the backend's getTransitions(currentState) strict-equality check works correctly.
+      const toStates = outgoingEdges.length > 0
+        ? outgoingEdges.map((outEdge) => nodes.find((n) => n.id === outEdge.target)?.data.statusTemplate.id || null)
+        : [null as string | null];
+
+      return fromStates.flatMap((from) =>
+        toStates.map((to) => ({ ...actionPayload, from, to })),
+      );
     }
     return [];
   });
@@ -140,7 +179,6 @@ const isElementStatus = (selectedElement: Node) => (selectedElement?.type === Wo
 const isNewElementStatus = (selectedElement: Node) => (selectedElement?.type === WorkflowNodeType.placeholder);
 
 export {
-  transformToWorkflowDefinition,
   isElementStatus,
-  isNewElementStatus,
+  isNewElementStatus, transformToWorkflowDefinition,
 };

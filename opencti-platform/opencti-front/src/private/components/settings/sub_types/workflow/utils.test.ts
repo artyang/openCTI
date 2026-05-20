@@ -54,6 +54,8 @@ describe('Workflow utils', () => {
       event: 'start',
       conditions: {},
       actions: [],
+      asyncActions: [],
+      syncActions: [],
     });
   });
 
@@ -73,6 +75,8 @@ describe('Workflow utils', () => {
       event: 'end',
       conditions: {},
       actions: [],
+      asyncActions: [],
+      syncActions: [],
     });
   });
 
@@ -86,7 +90,7 @@ describe('Workflow utils', () => {
           onEnter: [
             {
               type: WorkflowActionType.updateAuthorizedMembers,
-              params: { authorized_members: [{ value: 'user-1', accessRight: 'edit' }] },
+              params: { authorized_members: [{ value: 'user-1', accessRight: 'edit', groupsRestriction: [{ value: 'group-1' }] }] },
             },
           ],
           onExit: [{ type: WorkflowActionType.validateDraft }],
@@ -99,10 +103,32 @@ describe('Workflow utils', () => {
       {
         type: 'updateAuthorizedMembers',
         mode: 'sync',
-        params: { authorized_members: [{ id: 'user-1', access_right: 'edit' }] },
+        params: { authorized_members: [{ id: 'user-1', access_right: 'edit', groups_restriction_ids: ['group-1'] }] },
       },
     ]);
     expect(result.states[0].onExit).toEqual([{ type: 'validateDraft', mode: 'sync' }]);
+  });
+
+  it('should fan out multiple-source transitions into one entry per source state', () => {
+    const nodes: Node[] = [
+      { id: 'state-1', type: WorkflowNodeType.status, data: { statusTemplate: { id: 'state-1' }, onEnter: [], onExit: [] }, position: { x: 0, y: 0 } },
+      { id: 'state-2', type: WorkflowNodeType.status, data: { statusTemplate: { id: 'state-2' }, onEnter: [], onExit: [] }, position: { x: 0, y: 0 } },
+      { id: 'state-reject', type: WorkflowNodeType.status, data: { statusTemplate: { id: 'state-reject' }, onEnter: [], onExit: [] }, position: { x: 0, y: 0 } },
+      { id: 'trans-reject', type: WorkflowNodeType.transition, data: { event: 'reject', conditions: {}, actions: [], asyncActions: [], syncActions: [] }, position: { x: 0, y: 0 } },
+    ];
+    const edges: Edge[] = [
+      // Both state-1 and state-2 feed into the same "reject" transition node
+      { id: 'e1', source: 'state-1', target: 'trans-reject', type: 'smoothstep' },
+      { id: 'e2', source: 'state-2', target: 'trans-reject', type: 'smoothstep' },
+      { id: 'e3', source: 'trans-reject', target: 'state-reject', type: 'smoothstep' },
+    ];
+    const result = transformToWorkflowDefinition(nodes, edges, mockWorkflowDefinition);
+    // Must produce two separate transitions rather than one with from: ['state-1', 'state-2']
+    expect(result.transitions).toHaveLength(2);
+    expect(result.transitions).toEqual(expect.arrayContaining([
+      expect.objectContaining({ from: 'state-1', to: 'state-reject', event: 'reject' }),
+      expect.objectContaining({ from: 'state-2', to: 'state-reject', event: 'reject' }),
+    ]));
   });
 
   it('should correctly identify element types', () => {

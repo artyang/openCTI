@@ -157,4 +157,179 @@ describe('Workflow Validation', () => {
     };
     await expect(validateWorkflowDefinitionData(mockContext, mockUser, JSON.stringify(invalid), 'Incident')).rejects.toThrow("Invalid filter operator 'invalid_op'");
   });
+
+  // ── asyncActions / syncActions / requiresOrganizationInput ────────────────
+
+  it('should pass with asyncBulkAction in asyncActions', async () => {
+    const valid = {
+      initialState: 'existing-state',
+      states: [{ statusId: 'existing-state' }, { statusId: 'done' }],
+      transitions: [
+        {
+          from: 'existing-state',
+          to: 'done',
+          event: 'publish',
+          asyncActions: [
+            {
+              type: 'asyncBulkAction',
+              params: { scope: 'KNOWLEDGE', actions: [{ type: 'SHARE' }] },
+            },
+          ],
+          syncActions: [{ type: 'validateDraft' }],
+          requiresOrganizationInput: true,
+        },
+      ],
+    };
+    const result = await validateWorkflowDefinitionData(mockContext, mockUser, JSON.stringify(valid), 'DraftWorkspace');
+    expect(result).toBeDefined();
+  });
+
+  it('should fail when asyncBulkAction is placed in syncActions (wrong mode)', async () => {
+    const invalid = {
+      initialState: 'existing-state',
+      states: [{ statusId: 'existing-state' }, { statusId: 'done' }],
+      transitions: [
+        {
+          from: 'existing-state',
+          to: 'done',
+          event: 'publish',
+          syncActions: [
+            { type: 'asyncBulkAction', params: { scope: 'KNOWLEDGE', actions: [{ type: 'SHARE' }] } },
+          ],
+        },
+      ],
+    };
+    await expect(validateWorkflowDefinitionData(mockContext, mockUser, JSON.stringify(invalid), 'DraftWorkspace'))
+      .rejects.toThrow("not allowed in syncActions");
+  });
+
+  it('should detect validateDraft in syncActions for DraftWorkspace requirement', async () => {
+    const valid = {
+      initialState: 'existing-state',
+      states: [{ statusId: 'existing-state' }, { statusId: 'done' }],
+      transitions: [
+        {
+          from: 'existing-state',
+          to: 'done',
+          event: 'publish',
+          asyncActions: [
+            { type: 'asyncBulkAction', params: { scope: 'KNOWLEDGE', actions: [{ type: 'SHARE' }] } },
+          ],
+          syncActions: [{ type: 'validateDraft' }],
+        },
+      ],
+    };
+    // Should NOT throw the "must contain at least one validateDraft" error
+    const result = await validateWorkflowDefinitionData(mockContext, mockUser, JSON.stringify(valid), 'DraftWorkspace');
+    expect(result).toBeDefined();
+  });
+
+  it('should fail DraftWorkspace validation when validateDraft is absent from all action arrays', async () => {
+    const invalid = {
+      initialState: 'existing-state',
+      states: [{ statusId: 'existing-state' }, { statusId: 'done' }],
+      transitions: [
+        {
+          from: 'existing-state',
+          to: 'done',
+          event: 'publish',
+          asyncActions: [
+            { type: 'asyncBulkAction', params: { scope: 'KNOWLEDGE', actions: [{ type: 'SHARE' }] } },
+          ],
+        },
+      ],
+    };
+    await expect(validateWorkflowDefinitionData(mockContext, mockUser, JSON.stringify(invalid), 'DraftWorkspace'))
+      .rejects.toThrow('DraftWorkspace workflow must contain at least one validateDraft action');
+  });
+
+  it('should pass backward-compat definition with only legacy actions[]', async () => {
+    const valid = {
+      initialState: 'existing-state',
+      states: [{ statusId: 'existing-state' }, { statusId: 'done' }],
+      transitions: [
+        {
+          from: 'existing-state',
+          to: 'done',
+          event: 'publish',
+          actions: [{ type: 'validateDraft' }],
+        },
+      ],
+    };
+    const result = await validateWorkflowDefinitionData(mockContext, mockUser, JSON.stringify(valid), 'DraftWorkspace');
+    expect(result).toBeDefined();
+  });
+
+  it('should fail when unknown action type is used in asyncActions', async () => {
+    const invalid = {
+      initialState: 'existing-state',
+      transitions: [
+        {
+          from: 'existing-state',
+          to: 'done',
+          event: 'publish',
+          asyncActions: [{ type: 'nonExistentAsyncAction' }],
+        },
+      ],
+    };
+    await expect(validateWorkflowDefinitionData(mockContext, mockUser, JSON.stringify(invalid), 'Incident'))
+      .rejects.toThrow("doesn't exist");
+  });
+});
+
+describe('Workflow Validation – transition comment field', () => {
+  it('should pass when transition has no comment (field is optional)', async () => {
+    const definition = {
+      initialState: 'existing-state',
+      states: [{ statusId: 'existing-state' }, { statusId: 'in-progress' }],
+      transitions: [
+        { from: 'existing-state', to: 'in-progress', event: 'start' },
+      ],
+    };
+
+    const result = await validateWorkflowDefinitionData(mockContext, mockUser, JSON.stringify(definition), 'Incident');
+    expect(result.transitions[0].comment).toBeUndefined();
+  });
+
+  it('should pass when transition has a valid comment (≤ 255 characters)', async () => {
+    const definition = {
+      initialState: 'existing-state',
+      states: [{ statusId: 'existing-state' }, { statusId: 'in-progress' }],
+      transitions: [
+        { from: 'existing-state', to: 'in-progress', event: 'start', comment: 'Approved by manager' },
+      ],
+    };
+
+    const result = await validateWorkflowDefinitionData(mockContext, mockUser, JSON.stringify(definition), 'Incident');
+    expect(result.transitions[0].comment).toBe('Approved by manager');
+  });
+
+  it('should pass when transition comment is exactly 255 characters', async () => {
+    const exactComment = 'a'.repeat(255);
+    const definition = {
+      initialState: 'existing-state',
+      states: [{ statusId: 'existing-state' }, { statusId: 'in-progress' }],
+      transitions: [
+        { from: 'existing-state', to: 'in-progress', event: 'start', comment: exactComment },
+      ],
+    };
+
+    const result = await validateWorkflowDefinitionData(mockContext, mockUser, JSON.stringify(definition), 'Incident');
+    expect(result.transitions[0].comment).toBe(exactComment);
+  });
+
+  it('should fail when transition comment exceeds 255 characters', async () => {
+    const longComment = 'a'.repeat(256);
+    const definition = {
+      initialState: 'existing-state',
+      states: [{ statusId: 'existing-state' }, { statusId: 'in-progress' }],
+      transitions: [
+        { from: 'existing-state', to: 'in-progress', event: 'start', comment: longComment },
+      ],
+    };
+
+    await expect(
+      validateWorkflowDefinitionData(mockContext, mockUser, JSON.stringify(definition), 'Incident'),
+    ).rejects.toThrow('Workflow definition schema validation failed');
+  });
 });

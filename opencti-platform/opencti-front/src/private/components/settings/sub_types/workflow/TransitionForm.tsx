@@ -2,17 +2,34 @@ import { Field, useFormikContext } from 'formik';
 import TextField from '../../../../../components/TextField';
 import { useFormatter } from '../../../../../components/i18n';
 import WorkflowFieldList from './WorkflowFieldList';
-import { WorkflowActionType, WorkflowDataType } from './utils';
-import { FormControlLabel, Icon, Switch, Typography, Box } from '@mui/material';
+import { CommentMode, WorkflowActionType, WorkflowDataType } from './utils';
+import { FormControlLabel, Icon, Switch, Typography, Box, Alert } from '@mui/material';
 import { WorkflowEditionFormValues } from './WorkflowEditionDrawer';
 import { FlagOutlined } from '@mui/icons-material';
 import WorkflowConditionFilters from './WorkflowConditionFilters';
+import ObjectOrganizationField from '../../../common/form/ObjectOrganizationField';
 
 const TransitionForm = () => {
   const { t_i18n } = useFormatter();
   const { values, setFieldValue } = useFormikContext<WorkflowEditionFormValues>();
   const hasUpdateAuthorizedMembers = values.actions?.some((a) => a.type === WorkflowActionType.updateAuthorizedMembers);
   const hasValidateDraft = values.actions?.some((a) => a.type === WorkflowActionType.validateDraft);
+  const hasShare = values.asyncActions?.some((a) => a.type === WorkflowActionType.shareWithOrganizations);
+  const hasUnshare = values.asyncActions?.some((a) => a.type === WorkflowActionType.unshareFromOrganizations);
+  const shareIdx = values.asyncActions?.findIndex((a) => a.type === WorkflowActionType.shareWithOrganizations) ?? -1;
+  const unshareIdx = values.asyncActions?.findIndex((a) => a.type === WorkflowActionType.unshareFromOrganizations) ?? -1;
+
+  const commentMode: CommentMode = values.comment ?? 'disable';
+  const enableComments = commentMode !== 'disable';
+  const requireComments = commentMode === 'required';
+
+  const handleToggleEnableComments = (checked: boolean) => {
+    setFieldValue('comment', checked ? 'allowed' : 'disable');
+  };
+
+  const handleToggleRequireComments = (checked: boolean) => {
+    setFieldValue('comment', checked ? 'required' : 'allowed');
+  };
 
   const handleToggleAction = (actionType: WorkflowActionType, checked: boolean) => {
     const currentActions = values.actions ?? [];
@@ -23,6 +40,15 @@ const TransitionForm = () => {
       setFieldValue('actions', [...currentActions, newAction]);
     } else {
       setFieldValue('actions', currentActions.filter((a) => a.type !== actionType));
+    }
+  };
+
+  const handleToggleAsyncAction = (actionType: WorkflowActionType, checked: boolean) => {
+    const currentAsync = values.asyncActions ?? [];
+    if (checked) {
+      setFieldValue('asyncActions', [...currentAsync, { type: actionType, params: { organizations: [] } }]);
+    } else {
+      setFieldValue('asyncActions', currentAsync.filter((a) => a.type !== actionType));
     }
   };
 
@@ -39,7 +65,57 @@ const TransitionForm = () => {
 
       <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1, marginTop: 1 }}>
         <Typography variant="h6">
-          {t_i18n('On transition actions')}
+          {t_i18n('Organization sharing')}
+        </Typography>
+        <Box sx={{ display: 'flex', flexDirection: 'column' }}>
+          <FormControlLabel
+            control={(
+              <Switch
+                checked={hasShare}
+                onChange={(e) => handleToggleAsyncAction(WorkflowActionType.shareWithOrganizations, e.target.checked)}
+              />
+            )}
+            label={t_i18n('Share with organizations')}
+          />
+          {hasShare && (
+            <Box sx={{ pl: 4, pb: 1 }}>
+              <ObjectOrganizationField
+                name={`asyncActions.${shareIdx}.params.organizations`}
+                label="Organizations (empty = ask at trigger time)"
+                outlined={false}
+                multiple={true}
+                style={{ width: '100%' }}
+                alert={false}
+              />
+            </Box>
+          )}
+          <FormControlLabel
+            control={(
+              <Switch
+                checked={hasUnshare}
+                onChange={(e) => handleToggleAsyncAction(WorkflowActionType.unshareFromOrganizations, e.target.checked)}
+              />
+            )}
+            label={t_i18n('Unshare from organizations')}
+          />
+          {hasUnshare && (
+            <Box sx={{ pl: 4, pb: 1 }}>
+              <ObjectOrganizationField
+                name={`asyncActions.${unshareIdx}.params.organizations`}
+                label="Organizations (empty = ask at trigger time)"
+                outlined={false}
+                multiple={true}
+                style={{ width: '100%' }}
+                alert={false}
+              />
+            </Box>
+          )}
+        </Box>
+      </Box>
+
+      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1, marginTop: 1 }}>
+        <Typography variant="h6">
+          {t_i18n('Authorized members')}
         </Typography>
         <Box sx={{ display: 'flex', flexDirection: 'column' }}>
           <FormControlLabel
@@ -67,6 +143,38 @@ const TransitionForm = () => {
               </Box>
             )}
           />
+        </Box>
+      </Box>
+
+      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1, marginTop: 1 }}>
+        <Typography variant="h6">
+          {t_i18n('Comment')}
+        </Typography>
+        <Alert severity="info" variant="outlined">
+          {t_i18n('When enabled, users will be prompted to leave a comment when changing the status.')}
+        </Alert>
+        <Box sx={{ display: 'flex', flexDirection: 'column' }}>
+          <FormControlLabel
+            control={(
+              <Switch
+                checked={enableComments}
+                onChange={(e) => handleToggleEnableComments(e.target.checked)}
+              />
+            )}
+            label={t_i18n('Enable comment')}
+          />
+          <Box sx={{ pl: 4 }}>
+            <FormControlLabel
+              control={(
+                <Switch
+                  checked={requireComments}
+                  disabled={!enableComments}
+                  onChange={(e) => handleToggleRequireComments(e.target.checked)}
+                />
+              )}
+              label={t_i18n('Required')}
+            />
+          </Box>
         </Box>
       </Box>
     </>

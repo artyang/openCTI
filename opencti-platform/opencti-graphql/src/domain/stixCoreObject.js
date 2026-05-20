@@ -108,6 +108,7 @@ import { getDraftChanges, isDraftFile } from '../database/draft-utils';
 import { askJobImport } from './connector';
 import { authorizedMembers, files as fileAttribute } from '../schema/attribute-definition';
 import { cleanHtmlTags } from '../utils/ai/cleanHtmlTags';
+import { cleanAllEntityInconsistencies } from '../database/inconsistencyCleaner';
 
 import { ENTITY_TYPE_CONTAINER_GROUPING } from '../modules/grouping/grouping-types';
 import { convertStoreToStix_2_1 } from '../database/stix-2-1-converter';
@@ -230,6 +231,10 @@ export const findStixCoreObjectRestrictedPaginated = async (context, user, args)
   };
 
   return pageEntitiesConnection(context, user, types, finalArgs);
+};
+
+export const cleanInconsistency = async (context, user, stixCoreObjectId, cleaningTypes) => {
+  return cleanAllEntityInconsistencies(context, user, stixCoreObjectId, cleaningTypes);
 };
 
 export const findById = async (context, user, stixCoreObjectId) => {
@@ -490,6 +495,7 @@ export const stixCoreObjectsDistributionByEntity = async (context, user, args) =
     filterGroups: [],
   } } = args;
   let finalFilters = filters;
+  const objectIds = Array.isArray(objectId) ? objectId : [objectId];
   // Here, we need to force regardingOf ID = objectID
   // Check if filter is already present and replace id
   if (findFiltersFromKey(filters.filters ?? [], INSTANCE_REGARDING_OF).length > 0) {
@@ -499,14 +505,14 @@ export const stixCoreObjectsDistributionByEntity = async (context, user, args) =
         ...n,
         values: [
           ...n.values.filter((i) => i.key !== 'id'),
-          { key: 'id', values: [objectId] },
+          { key: 'id', values: objectIds },
         ],
       } : n)),
     };
   // If not present, adding it
   } else {
     finalFilters = addFilter(filters, INSTANCE_REGARDING_OF, [
-      { key: 'id', values: [objectId] },
+      { key: 'id', values: objectIds },
       { key: 'type', values: [ABSTRACT_STIX_CORE_RELATIONSHIP] },
     ]);
   }

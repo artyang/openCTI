@@ -102,6 +102,9 @@ import {
 } from '../schema/stixCyberObservable';
 import { isStixCoreRelationship } from '../schema/stixCoreRelationship';
 import { isStixSightingRelationship } from '../schema/stixSightingRelationship';
+import { isInternalRelationship, isStoreRelationPir } from '../schema/internalRelationship';
+import { ENTITY_TYPE_EXTERNAL_REFERENCE, ENTITY_TYPE_KILL_CHAIN_PHASE, ENTITY_TYPE_LABEL, ENTITY_TYPE_MARKING_DEFINITION, isStixMetaObject } from '../schema/stixMetaObject';
+import type { StoreRelationPir } from '../modules/pir/pir-types';
 import { ENTITY_TYPE_CONTAINER_TASK } from '../modules/task/task-types';
 import { ENTITY_TYPE_CONTAINER_CASE_INCIDENT } from '../modules/case/case-incident/case-incident-types';
 import { ENTITY_TYPE_CONTAINER_CASE_RFI } from '../modules/case/case-rfi/case-rfi-types';
@@ -530,6 +533,62 @@ export const convertOpinionToStix = (instance: StoreEntity): SDO.StixOpinion => 
   };
 };
 
+// SMO
+const buildStixMarkings = (instance: StoreEntity) => {
+  return {
+    ...buildStixObject(instance),
+    created: convertToStixDate(instance.created),
+    created_by_ref: instance[INPUT_CREATED_BY]?.standard_id,
+    external_references: buildExternalReferences(instance),
+    object_marking_refs: (instance[INPUT_MARKINGS] ?? []).map((m) => m.standard_id),
+  };
+};
+
+export const convertMarkingDefinitionToStix = (instance: StoreEntity): SMO.StixMarkingDefinition => {
+  assertType(ENTITY_TYPE_MARKING_DEFINITION, instance.entity_type);
+  const defType = (instance.definition_type ?? '').toLowerCase();
+  const defValue = (instance.definition ?? '').toLowerCase().replace('tlp:', '').trim();
+  return {
+    ...buildStixMarkings(instance),
+    name: instance.definition,
+    definition_type: defType,
+    definition: { [defType]: defValue },
+    x_opencti_order: instance.x_opencti_order,
+    x_opencti_color: instance.x_opencti_color,
+  };
+};
+
+export const convertLabelToStix = (instance: StoreEntity): SMO.StixLabel => {
+  assertType(ENTITY_TYPE_LABEL, instance.entity_type);
+  return {
+    ...buildStixObject(instance),
+    value: instance.value,
+    color: instance.color,
+  };
+};
+
+export const convertKillChainPhaseToStix = (instance: StoreEntity): SMO.StixKillChainPhase => {
+  assertType(ENTITY_TYPE_KILL_CHAIN_PHASE, instance.entity_type);
+  return {
+    ...buildStixObject(instance),
+    kill_chain_name: instance.kill_chain_name,
+    phase_name: instance.phase_name,
+    x_opencti_order: instance.x_opencti_order,
+  };
+};
+
+export const convertExternalReferenceToStix = (instance: StoreEntity): SMO.StixExternalReference => {
+  assertType(ENTITY_TYPE_EXTERNAL_REFERENCE, instance.entity_type);
+  return {
+    ...buildStixObject(instance),
+    source_name: instance.source_name,
+    description: instance.description,
+    url: instance.url,
+    hashes: instance.hashes ?? {},
+    external_id: instance.external_id,
+  };
+};
+
 // CONVERTERS
 export type ConvertFn<T extends StoreEntity, Z extends S.StixObject> = (instance: T) => Z;
 const stixDomainConverters = new Map<string, ConvertFn<any, any>>();
@@ -550,7 +609,6 @@ const convertToStix_2_0 = (instance: StoreCommon): S.StixObject => {
       }
       return externalConverter(basic);
     }
-    // TODO add Identity, all SDOs
     if (ENTITY_TYPE_INCIDENT === type) {
       return convertIncidentToStix(basic);
     }
@@ -602,7 +660,35 @@ const convertToStix_2_0 = (instance: StoreCommon): S.StixObject => {
     // No converter_2_0 found
     throw UnsupportedError(`No entity stix 2.0 converter available for ${type}`);
   }
-  // TODO add SRO (relations and sightings), InternalObject, MetaObject :)
+  // SRO
+  if (isBasicRelationship(type)) {
+    if (isStoreRelationPir(instance)) {
+      return convertInPirRelToStix(instance as StoreRelationPir);
+    }
+    const basicRel = instance as StoreRelation;
+    if (isInternalRelationship(type) || isStixCoreRelationship(type)) {
+      return convertRelationToStix(basicRel);
+    }
+    if (isStixSightingRelationship(type)) {
+      return convertSightingToStix(basicRel);
+    }
+    throw UnsupportedError('No relation converter_2_0 available', { type });
+  }
+  if (isStixMetaObject(type)) {
+    const basic = instance as StoreEntity;
+    switch (type) {
+      case ENTITY_TYPE_MARKING_DEFINITION:
+        return convertMarkingDefinitionToStix(basic);
+      case ENTITY_TYPE_LABEL:
+        return convertLabelToStix(basic);
+      case ENTITY_TYPE_KILL_CHAIN_PHASE:
+        return convertKillChainPhaseToStix(basic);
+      case ENTITY_TYPE_EXTERNAL_REFERENCE:
+        return convertExternalReferenceToStix(basic);
+      default:
+        throw UnsupportedError(`No meta stix 2.0 converter available for ${type}`);
+    }
+  }
   if (isStixCyberObservable(type)) {
     const cyber = instance as StoreCyberObservable;
     if (ENTITY_WINDOWS_REGISTRY_VALUE_TYPE === type) return convertWindowsRegistryValueToStix(cyber);
@@ -660,6 +746,38 @@ export const convertStoreToStix_2_0 = (instance: StoreCommon): S.StixObject => {
 };
 
 // SRO
+export const convertRelationToStix = (instance: StoreRelation): SRO.StixRelation => {
+  checkInstanceCompletion(instance);
+  const stixRelationship = buildStixRelationship(instance);
+  const resolvedFrom = instance.from as BasicStoreCommon;
+  const resolvedTo = instance.to as BasicStoreCommon;
+  return {
+    ...stixRelationship,
+    relationship_type: instance.relationship_type,
+    description: instance.description,
+    source_ref: resolvedFrom.standard_id,
+    target_ref: resolvedTo.standard_id,
+    start_time: convertToStixDate(instance.start_time),
+    stop_time: convertToStixDate(instance.stop_time),
+  };
+};
+
+export const convertInPirRelToStix = (instance: StoreRelationPir): SRO.StixRelation => {
+  checkInstanceCompletion(instance);
+  const stixRelationship = buildStixRelationship(instance);
+  const resolvedFrom = instance.from as BasicStoreCommon;
+  const resolvedTo = instance.to as BasicStoreCommon;
+  return {
+    ...stixRelationship,
+    relationship_type: instance.relationship_type,
+    description: instance.description,
+    source_ref: resolvedFrom.standard_id,
+    target_ref: resolvedTo.standard_id,
+    start_time: convertToStixDate(instance.start_time),
+    stop_time: convertToStixDate(instance.stop_time),
+  };
+};
+
 export const convertSightingToStix = (instance: StoreRelation): SRO.StixSighting => {
   checkInstanceCompletion(instance);
   const stixRelationship = buildStixRelationship(instance);

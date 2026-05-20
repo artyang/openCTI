@@ -18,6 +18,7 @@ import { buildRefRelationKey, CONNECTOR_INTERNAL_EXPORT_FILE } from '../schema/g
 import { publishUserAction } from '../listener/UserActionListener';
 import { AlreadyDeletedError, DatabaseError } from '../config/errors';
 import { addFilter } from '../utils/filtering/filtering-utils';
+import { reportWorkflowAsyncActionResult } from '../modules/workflow/domain/workflow-async-completion';
 import { IMPORT_CSV_CONNECTOR, IMPORT_CSV_CONNECTOR_ID } from '../connector/importCsv/importCsv';
 import { RELATION_OBJECT_MARKING } from '../schema/stixRefRelationship';
 import { DRAFT_VALIDATION_CONNECTOR, DRAFT_VALIDATION_CONNECTOR_ID } from '../modules/draftWorkspace/draftWorkspace-connector';
@@ -254,6 +255,12 @@ export const createWork = async (context, user, connector, friendlyName, sourceI
   if (createdWork) {
     await redisInitializeWork(createdWork.id, isMultiPartWork);
   }
+  logApp.info('Work initiated', {
+    workId,
+    connector_id: connector.internal_id,
+    connector_name: connector.connector_name,
+    connector_type: connector.connector_type,
+  });
   return createdWork;
 };
 
@@ -268,6 +275,22 @@ const updateWorkTaskToComplete = async (context, user, work) => {
   if (associatedTask) {
     const sourceScriptUpdateWork = 'ctx._source["work_completed"] = "true"';
     await elUpdate(associatedTask._index, associatedTaskId, { script: { source: sourceScriptUpdateWork, lang: 'painless' } });
+    // If this task was spawned by a workflow async action, report the result back to the workflow
+    if (associatedTask.workflow_action_id && associatedTask.workflow_instance_id) {
+      const workflowStatus = work.errors?.length > 0 ? 'failed' : 'success';
+      const workflowError = work.errors?.[0]?.message;
+      await reportWorkflowAsyncActionResult(
+        context,
+        user,
+        associatedTask.workflow_instance_id,
+        associatedTask.workflow_action_id,
+        workflowStatus,
+        workflowError,
+      ).catch((err) => {
+        // Non-fatal: log and continue — the admin can use clearWorkflowPendingState to recover
+        logApp.error('[work] Failed to report workflow async action result', { error: err?.message, associatedTaskId });
+      });
+    }
   } else {
     logApp.warn('The task associated to work cannot be found in database, task work status cannot be updated.', { associatedTaskId });
   }
@@ -310,6 +333,7 @@ export const reportExpectation = async (context, user, workId, errorData) => {
       if (isComplete) {
         await updateWorkTaskToComplete(context, user, currentWork);
       }
+      logApp.info('Work completed via expectation reporting', { workId, hasError: !!errorData });
     } else {
       logApp.warn('The work cannot be found in database, report expectation cannot be updated.', { workId });
     }
@@ -388,20 +412,12 @@ export const updateProcessedTime = async (context, user, workId, message, inErro
     logApp.warn('The work cannot be found in database, processed time cannot be updated.', { workId });
     return workId;
   }
-  const { expected, total, isMultiPartWork } = await redisGetWorkCompletionState(workId);
-  const isComplete = isWorkFinished(expected, total);
-  if (isMultiPartWork && !isComplete) {
+  const { isMultiPartWork } = await redisGetWorkCompletionState(workId);
+  if (isMultiPartWork) {
     await redisMarkWorkAsProcessed(workId);
   }
   const params = { processed_time: now(), message };
   let source = 'ctx._source["processed_time"] = params.processed_time;';
-  if (isComplete) {
-    params.completed_number = total && !Number.isNaN(total) ? total : 1;
-    source += `ctx._source['status'] = "complete";
-               ctx._source['import_expected_number'] = params.completed_number;
-               ctx._source['completed_number'] = params.completed_number;
-               ctx._source['completed_time'] = params.processed_time;`;
-  }
   if (isNotEmptyField(message)) {
     if (inError) {
       source += 'ctx._source.errors.add(["timestamp": params.processed_time, "message": params.message]); ';
@@ -411,9 +427,5 @@ export const updateProcessedTime = async (context, user, workId, message, inErro
   }
   // Update elastic
   await elUpdate(currentWork._index, workId, { script: { source, lang: 'painless', params } });
-  // Remove redis work if needed
-  if (isComplete) {
-    await redisDeleteWorks([workId]);
-  }
   return workId;
 };

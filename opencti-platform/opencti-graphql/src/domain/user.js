@@ -80,6 +80,7 @@ import {
 } from '../utils/access';
 import { ASSIGNEE_FILTER, CREATOR_FILTER, PARTICIPANT_FILTER } from '../utils/filtering/filtering-constants';
 import { now, utcDate } from '../utils/format';
+import { bypassDraftContext } from '../utils/draftContext';
 import { addGroup } from './grant';
 import { defaultMarkingDefinitionsFromGroups, findGroupPaginated as findGroups } from './group';
 import { addIndividual } from './individual';
@@ -104,10 +105,8 @@ import { safeRender } from '../utils/safeEjs.client';
 import { totp } from '../utils/totp';
 import { pushAll } from '../utils/arrayUtil';
 import { apiTokens } from '../modules/attributes/internalObject-registrationAttributes';
-import { decodeJwt, SignJWT } from 'jose';
-import { getPlatformCrypto } from '../utils/platformCrypto';
 import { addUserTokenByAdmin, generateTokenHmac } from '../modules/user/user-domain';
-import { memoize } from '../utils/memoize';
+import { verifyXtmJwt, isOwnIssuer } from './xtm-auth';
 import { getSettings } from './settings';
 import passport from 'passport';
 import {
@@ -121,7 +120,6 @@ import {
 } from '../modules/authenticationProvider/providers-configuration';
 import { addOrganization } from '../modules/organization/organization-domain';
 import validator from 'validator';
-import xtmOneClient from '../modules/xtm/one/xtm-one-client';
 import { logAuthInfo } from '../modules/authenticationProvider/providers-logger';
 
 const BEARER = 'Bearer ';
@@ -145,6 +143,7 @@ const ME_USER_MODIFIABLE_ATTRIBUTES = [
   'submenu_show_icons',
   'submenu_auto_collapse',
   'monochrome_labels',
+  'unsubscribed_news_feed_types',
   'password',
   'draft_context',
 ];
@@ -774,6 +773,7 @@ export const addUser = async (context, user, newUser) => {
     R.dissoc('groups'),
     R.dissoc('prevent_default_groups'),
     R.dissoc('email_template_id'),
+    R.dissoc('api_token'), // [SECURITY] api_token is deprecated - never persist it
   )(newUser);
 
   userToCreate = {
@@ -998,7 +998,13 @@ export const userEditField = async (context, user, userId, rawInputs) => {
       inputs.push(input);
     }
   }
-  const { element } = await updateAttribute(context, user, userId, ENTITY_TYPE_USER, inputs);
+  const isDraftSelfExit = user.id === userId
+    && inputs.length === 1
+    && inputs[0].key === 'draft_context'
+    && !inputs[0].value?.[0];
+  const effectiveContext = isDraftSelfExit ? bypassDraftContext(context) : context;
+  const effectiveUser = isDraftSelfExit ? (effectiveContext.user ?? user) : user;
+  const { element } = await updateAttribute(effectiveContext, effectiveUser, userId, ENTITY_TYPE_USER, inputs);
   const input = updatedInputsToData(element, inputs);
   const personalUpdate = user.id === userId;
   const actionEmail = ENABLED_DEMO_MODE ? REDACTED_USER.user_email : element.user_email;
@@ -1531,7 +1537,9 @@ export const sessionLogin = async (context, input) => {
     }
   }
   if (loggedUser) {
-    return loggedUser.api_token;
+    // [SECURITY] api_token plaintext is no longer returned from the login mutation.
+    // The session has been created above; the token value must not be exposed via this endpoint.
+    return null;
   } else {
     deferredErrors.forEach((d) => d());
   }
@@ -1772,46 +1780,36 @@ export const authenticateUserByBasicAuth = async (context, req, basicAuth) => {
   throw FunctionalError('Cannot identify user with basic auth');
 };
 
-const getJWTKeyPair = memoize(async () => {
-  const factory = await getPlatformCrypto();
-  return factory.deriveEd25519KeyPair(['authentication', 'xtm1'], 1);
-});
+export const authenticateUserByJWT = async (context, req, token) => {
+  const verified = await verifyXtmJwt(token);
+  const { iss, sub, email } = verified.payload;
 
-export const issueAuthenticationJWT = async (user, duration = '1h') => {
-  const xmt1DerivationKeyPair = await getJWTKeyPair();
-  const jwt = new SignJWT({ sub: user.id, name: user.name, email: user.user_email })
-    .setIssuer('opencti')
-    .setIssuedAt()
-    .setExpirationTime(duration);
-  return await xmt1DerivationKeyPair.signJwt(jwt);
+  // Own token: sub is the user id
+  if (isOwnIssuer(iss)) {
+    if (!sub) {
+      throw AuthenticationFailure('JWT missing sub claim');
+    }
+    return await authenticateUserByUserId(context, req, sub);
+  }
+
+  // External trusted issuer: resolve user through email claim
+  if (!email) {
+    throw AuthenticationFailure('Trusted issuer JWT missing email claim');
+  }
+  return await authenticateUserByEmail(context, req, email);
 };
 
-export const authenticateUserByJWT = async (context, req, token) => {
-  // Peek at the payload without signature verification to check the issuer
-  const unverifiedPayload = decodeJwt(token);
-  // This authentication shortcut is only for tokens issued by xtm-one,
-  // which are used in testing environments and are not signature-verified.
-  // For all other tokens, we require signature verification.
-  // Will be removed soon after introduction of xtm-one.
-  if (xtmOneClient.isConfigured() && unverifiedPayload.iss === 'filigran-copilot') {
-    // Copilot tokens are not signature-verified (testing purpose)
-    const email = unverifiedPayload.email;
-    if (!email) {
-      throw AuthenticationFailure('Copilot JWT missing email claim');
-    }
-    const user = await getUserByEmail(email);
-    if (!user) {
-      throw AuthenticationFailure('Copilot JWT email does not match any user');
-    }
-    const platformUsers = await getEntitiesMapFromCache(context, SYSTEM_USER, ENTITY_TYPE_USER);
-    const cacheUser = platformUsers.get(user.id);
-    return internalAuthenticateUser(context, req, cacheUser);
+const authenticateUserByEmail = async (context, req, email) => {
+  const user = await getUserByEmail(email);
+  if (!user) {
+    throw AuthenticationFailure('JWT email does not match any user', { email });
   }
-  // Standard path: verify signature then authenticate by user id
-  const xmt1DerivationKeyPair = await getJWTKeyPair();
-  const verified = await xmt1DerivationKeyPair.verifyJwt(token);
-  const userId = verified.payload.sub;
-  return await authenticateUserByUserId(context, req, userId);
+  const platformUsers = await getEntitiesMapFromCache(context, SYSTEM_USER, ENTITY_TYPE_USER);
+  const cacheUser = platformUsers.get(user.id);
+  if (!cacheUser) {
+    throw AuthenticationFailure('Cannot identify user with email', { email });
+  }
+  return internalAuthenticateUser(context, req, cacheUser);
 };
 
 export const authenticateUserByToken = async (context, req, token) => {

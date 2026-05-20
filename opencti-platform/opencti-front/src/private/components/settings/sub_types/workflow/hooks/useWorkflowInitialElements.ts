@@ -3,9 +3,9 @@ import { Node, Edge, MarkerType } from 'reactflow';
 import { SubTypeWorkflowQuery$data } from '../../__generated__/SubTypeWorkflowQuery.graphql';
 import { useTheme } from '@mui/styles';
 import type { Theme } from '../../../../../../components/Theme';
-import { AuthorizedMembers, authorizedMembersToOptions } from '../../../../../../utils/authorizedMembers';
+import { authorizedMembersToOptions } from '../../../../../../utils/authorizedMembers';
 import { Connection, getNodes } from '../../../../../../utils/connection';
-import { Action, WorkflowNodeType } from '../utils';
+import { Action, CommentMode, WorkflowNodeType } from '../utils';
 
 type ReadOnlyAction = NonNullable<NonNullable<SubTypeWorkflowQuery$data['workflowDefinition']>['states'][0]['onEnter']>[0]
   | NonNullable<NonNullable<SubTypeWorkflowQuery$data['workflowDefinition']>['states'][0]['onExit']>[0]
@@ -26,6 +26,8 @@ export const useWorkflowInitialElements = (
   workflowDefinition: SubTypeWorkflowQuery$data['workflowDefinition'],
   statusTemplatesEdges: SubTypeWorkflowQuery$data['statusTemplates'],
   membersEdges: SubTypeWorkflowQuery$data['members'],
+  organizationsEdges: SubTypeWorkflowQuery$data['organizations'] | null,
+  groupsEdges: SubTypeWorkflowQuery$data['groups'] | null,
 ) => {
   const theme = useTheme<Theme>();
 
@@ -34,6 +36,8 @@ export const useWorkflowInitialElements = (
 
     const statusTemplates: StatusTemplate = convertEdgesToObject(statusTemplatesEdges);
     const members = convertEdgesToObject(membersEdges);
+    const organizations = convertEdgesToObject(organizationsEdges);
+    const groups = convertEdgesToObject(groupsEdges);
 
     // Populate authorized members
     const parseActions = (actions?: ReadonlyArray<ReadOnlyAction> | null): Action[] => {
@@ -43,21 +47,37 @@ export const useWorkflowInitialElements = (
 
       return actions.map((action) => {
         if (action.type === 'updateAuthorizedMembers') {
+          const rawMembers = (action?.params as { authorized_members?: { id: string; access_right: string; groups_restriction_ids?: string[] }[] })?.authorized_members ?? [];
           return {
             ...action,
             params: {
               authorized_members: authorizedMembersToOptions(
-                (action?.params as { authorized_members: AuthorizedMembers })
-                  ?.authorized_members
-                  ?.map((am) => ({
-                    ...am,
-                    ...members[am.id],
-                  })) ?? null,
+                rawMembers.map((am) => ({
+                  ...members[am.id],
+                  id: am.id,
+                  member_id: am.id,
+                  access_right: am.access_right,
+                  groups_restriction: (am.groups_restriction_ids ?? []).map((gid) => ({
+                    id: gid,
+                    name: groups[gid]?.name ?? gid,
+                  })),
+                })),
               ),
             },
           };
         }
-        return action as Action;
+        if (action.type === 'asyncBulkAction') {
+          // Reverse-map backend asyncBulkAction → frontend shareWithOrganizations / unshareFromOrganizations
+          const innerType = (action?.params as { actions?: { type?: string; context?: { values?: string[] } }[] })?.actions?.[0]?.type;
+          const orgIds: string[] = (action?.params as { actions?: { type?: string; context?: { values?: string[] } }[] })?.actions?.[0]?.context?.values ?? [];
+          const frontendType = innerType === 'UNSHARE' ? 'unshareFromOrganizations' : 'shareWithOrganizations';
+          return {
+            type: frontendType,
+            mode: action.mode,
+            params: { organizations: orgIds.map((id) => ({ value: id, label: organizations[id]?.name ?? id })) },
+          } as Action;
+        }
+        return { ...action } as Action;
       });
     };
 
@@ -75,27 +95,35 @@ export const useWorkflowInitialElements = (
 
     // 2. Map transitions to transition nodes
     const transitionNodes: Node[] = workflowDefinition.transitions
-      .map(({ from, to, event, conditions = {}, actions = [] }) => ({
-        id: `${WorkflowNodeType.transition}-${from}-${to}`,
-        type: WorkflowNodeType.transition,
-        data: {
-          event,
-          conditions,
-          actions: parseActions(actions),
-        },
-        position: { x: 0, y: 0 },
-      }));
+      .map(({ from, to, event, conditions = {}, actions = [], comment, asyncActions = [], syncActions = [] }) => {
+        const fromIds = (Array.isArray(from) ? from : [from]).join(',');
+        return {
+          id: `${WorkflowNodeType.transition}-${fromIds}-${to}`,
+          type: WorkflowNodeType.transition,
+          data: {
+            event,
+            conditions,
+            actions: parseActions(actions),
+            comment: (comment ?? 'disable') as CommentMode,
+            asyncActions: parseActions((asyncActions ?? []) as ReadonlyArray<ReadOnlyAction>),
+            syncActions: parseActions((syncActions ?? []) as ReadonlyArray<ReadOnlyAction>),
+          },
+          position: { x: 0, y: 0 },
+        };
+      });
 
     // 3. Map transitions to edges
     const transitionEdges: Edge[] = workflowDefinition.transitions.flatMap((transition) => {
-      const transitionId = `${WorkflowNodeType.transition}-${transition.from}-${transition.to}`;
+      const fromArray = Array.isArray(transition.from) ? transition.from : [transition.from];
+      const fromIds = fromArray.join(',');
+      const transitionId = `${WorkflowNodeType.transition}-${fromIds}-${transition.to}`;
       return [
-        {
-          id: `e-${transition.from}->${transitionId}`,
+        ...fromArray.map((fromState) => ({
+          id: `e-${fromState}->${transitionId}`,
           type: WorkflowNodeType.transition,
-          source: transition.from,
+          source: fromState,
           target: transitionId,
-        },
+        })),
         {
           id: `e-${transitionId}->${transition.to}`,
           type: WorkflowNodeType.transition,

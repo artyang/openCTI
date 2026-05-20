@@ -3,6 +3,12 @@ enum WorkflowActionMode {
   async
 }
 
+enum WorkflowExecutionStatus {
+  pending
+  completed
+  error
+}
+
 type WorkflowActionConfig {
     type: String!
     params: JSON
@@ -16,11 +22,14 @@ type WorkflowSerializedState {
 }
 
 type WorkflowSerializedTransition {
-    from: String!
+    from: [String!]!
     to: String!
     event: String!
     actions: [WorkflowActionConfig!]
+    asyncActions: [WorkflowActionConfig!]
+    syncActions: [WorkflowActionConfig!]
     conditions: JSON
+    comment: String
 }
 
 type WorkflowSchema {
@@ -36,6 +45,32 @@ extend type EntitySetting {
     workflow_id: String
 }
 
+type WorkflowActionError {
+    timestamp: DateTime
+    message: String!
+    source: String
+}
+
+type WorkflowPendingAsyncAction {
+    id: ID!
+    workId: String!
+    type: String!
+    status: String!
+    processedCount: Int
+    expectedCount: Int
+    startedAt: DateTime
+    lastActivityAt: DateTime
+    errors: [WorkflowActionError!]
+}
+
+type WorkflowPendingTransition {
+    event: String!
+    toState: String!
+    triggeredAt: DateTime!
+    asyncActions: [WorkflowPendingAsyncAction!]!
+    syncActions: [WorkflowActionConfig!]
+}
+
 type WorkflowTriggerResult {
     success: Boolean!
     newState: String
@@ -43,13 +78,26 @@ type WorkflowTriggerResult {
     status: Status
     instance: WorkflowInstance
     entity: BasicObject
+    executionStatus: WorkflowExecutionStatus
+    pendingTransition: WorkflowPendingTransition
 }
 
 type WorkflowTransition {
     event: String!
     toState: String!
     toStatus: Status
+    comment: String
     actions: [String!]
+    requiresShareOrganizationInput: Boolean
+    requiresUnshareOrganizationInput: Boolean
+}
+
+type WorkflowLastHistoryEntry {
+    state: String!
+    event: String!
+    user_id: String!
+    timestamp: String!
+    comment: String
 }
 
 type WorkflowInstance {
@@ -57,6 +105,10 @@ type WorkflowInstance {
     currentState: String!
     currentStatus: Status
     allowedTransitions: [WorkflowTransition!]!
+    lastHistoryEntry: WorkflowLastHistoryEntry
+    pendingStatus: WorkflowExecutionStatus
+    pendingError: String
+    pendingTransition: WorkflowPendingTransition
 }
 
 extend type DraftWorkspace {
@@ -66,12 +118,14 @@ extend type DraftWorkspace {
 extend type Query {
     workflowDefinition(entityType: String!): WorkflowSchema @auth(for: [SETTINGS_SETCUSTOMIZATION])
     workflowInstance(entityId: String!): WorkflowInstance @auth(for: [KNOWLEDGE_KNUPDATE])
-    allowedNextStatuses(entityId: String!): [Status!]! @auth(for: [KNOWLEDGE_KNUPDATE])
     allowedTransitions(entityId: String!): [WorkflowTransition!]! @auth(for: [KNOWLEDGE_KNUPDATE])
 }
 
 extend type Mutation {
     workflowDefinitionSet(entityType: String!, definition: String!): EntitySetting @auth(for: [SETTINGS_SETCUSTOMIZATION])
     workflowDefinitionDelete(entityType: String!): EntitySetting @auth(for: [SETTINGS_SETCUSTOMIZATION])
-    triggerWorkflowEvent(entityId: String!, eventName: String!): WorkflowTriggerResult! @auth(for: [KNOWLEDGE_KNUPDATE])
+    triggerWorkflowEvent(entityId: String!, eventName: String!, comment: String, runtimeParams: JSON): WorkflowTriggerResult! @auth(for: [KNOWLEDGE_KNUPDATE])
+    retryPendingWorkflowTransitionActions(entityId: String!): WorkflowTriggerResult! @auth(for: [KNOWLEDGE_KNUPDATE])
+    clearWorkflowPendingState(entityId: String!): WorkflowInstance! @auth(for: [SETTINGS])
+    reportWorkflowAsyncActionResult(workflowInstanceId: String!, workflowActionId: String!, status: String!, error: String): Boolean @auth(for: [KNOWLEDGE_KNUPDATE])
 }
