@@ -15,6 +15,14 @@ import StixCoreObjectsRadar from '@components/common/stix_core_objects/StixCoreO
 import StixCoreObjectsMultiHeatMap from '@components/common/stix_core_objects/StixCoreObjectsMultiHeatMap';
 import StixCoreObjectsTreeMap from '@components/common/stix_core_objects/StixCoreObjectsTreeMap';
 import StixCoreObjectsWordCloud from '@components/common/stix_core_objects/StixCoreObjectsWordCloud';
+import DraftsNumber from '@components/common/drafts/DraftsNumber';
+import DraftsList from '@components/common/drafts/DraftsList';
+import DraftsDistributionList from '@components/common/drafts/DraftsDistributionList';
+import DraftsDonut from '@components/common/drafts/DraftsDonut';
+import DraftsHorizontalBars from '@components/common/drafts/DraftsHorizontalBars';
+import DraftsMultiVerticalBars from '@components/common/drafts/DraftsMultiVerticalBars';
+import DraftsMultiLineChart from '@components/common/drafts/DraftsMultiLineChart';
+import DraftsMultiAreaChart from '@components/common/drafts/DraftsMultiAreaChart';
 import type { Widget, WidgetHost } from '../../utils/widget/widget';
 import { computeRelativeDate, dayStartDate, formatDate } from '../../utils/Time';
 import type { DashboardConfig } from './dashboard-types';
@@ -25,6 +33,19 @@ interface DashboardEntitiesVizProps {
   config: DashboardConfig;
   host?: WidgetHost;
 }
+
+const isDraftWorkspaceWidget = (widgetData: Widget): boolean => {
+  return widgetData.dataSelection.length > 0 && widgetData.dataSelection.every((selection) => {
+    const filters = selection.filters;
+    if (!filters) return false;
+    const entityTypeFilter = filters.filters.find((f) => f.key === 'entity_type');
+    if (!entityTypeFilter || entityTypeFilter.values.length === 0) return false;
+    return entityTypeFilter.values.every((v) => {
+      const val = typeof v === 'string' ? v : (v?.value ?? v?.id);
+      return val === 'DraftWorkspace';
+    });
+  });
+};
 
 const DashboardEntitiesViz = ({
   widget,
@@ -40,6 +61,8 @@ const DashboardEntitiesViz = ({
     ? formatDate(dayStartDate(null, false))
     : config.endDate;
 
+  const isDraftWidget = isDraftWorkspaceWidget(widget);
+
   switch (widget.type) {
     case 'bookmark':
       return (
@@ -53,6 +76,20 @@ const DashboardEntitiesViz = ({
         />
       );
     case 'number':
+      if (isDraftWidget) {
+        return (
+          <DraftsNumber
+            variant={undefined} // because calling js component in ts
+            height={undefined} // because calling js component in ts
+            endDate={endDate}
+            startDate={startDate}
+            dataSelection={widget.dataSelection}
+            parameters={widget.parameters as object} // because calling js component in ts
+            popover={popover}
+            host={host}
+          />
+        );
+      }
       return (
         <StixCoreObjectsNumber
           variant={undefined}
@@ -67,6 +104,22 @@ const DashboardEntitiesViz = ({
         />
       );
     case 'list':
+      if (isDraftWidget) {
+        return (
+          <DraftsList
+            variant={undefined} // because calling js component in ts
+            endDate={endDate}
+            startDate={startDate}
+            widgetId={widget.id}
+            dataSelection={widget.dataSelection}
+            parameters={widget.parameters as object} // because calling js component in ts
+            height={undefined} // because calling js component in ts
+            title={undefined} // because calling js component in ts
+            popover={popover}
+            host={host}
+          />
+        );
+      }
       return (
         <StixCoreObjectsList
           variant={undefined}
@@ -82,6 +135,20 @@ const DashboardEntitiesViz = ({
         />
       );
     case 'distribution-list':
+      if (isDraftWidget) {
+        return (
+          <DraftsDistributionList
+            variant={undefined} // because calling js component in ts
+            endDate={endDate}
+            startDate={startDate}
+            dataSelection={widget.dataSelection}
+            parameters={widget.parameters as object} // because calling js component in ts
+            height={undefined} // because calling js component in ts
+            popover={popover}
+            host={host}
+          />
+        );
+      }
       return (
         <StixCoreObjectsDistributionList
           variant={undefined}
@@ -95,6 +162,20 @@ const DashboardEntitiesViz = ({
         />
       );
     case 'vertical-bar':
+      if (isDraftWidget) {
+        return (
+          <DraftsMultiVerticalBars
+            variant={undefined} // because calling js component in ts
+            endDate={endDate}
+            startDate={startDate}
+            dataSelection={widget.dataSelection}
+            parameters={widget.parameters as object} // because calling js component in ts
+            height={undefined} // because calling js component in ts
+            popover={popover}
+            host={host}
+          />
+        );
+      }
       return (
         <StixCoreObjectsMultiVerticalBars
           variant={undefined}
@@ -108,6 +189,20 @@ const DashboardEntitiesViz = ({
         />
       );
     case 'line':
+      if (isDraftWidget) {
+        return (
+          <DraftsMultiLineChart
+            variant={undefined} // because calling js component in ts
+            endDate={endDate}
+            startDate={startDate}
+            dataSelection={widget.dataSelection}
+            parameters={widget.parameters as object} // because calling js component in ts
+            height={undefined} // because calling js component in ts
+            popover={popover}
+            host={host}
+          />
+        );
+      }
       return (
         <StixCoreObjectsMultiLineChart
           variant={undefined}
@@ -121,6 +216,20 @@ const DashboardEntitiesViz = ({
         />
       );
     case 'area':
+      if (isDraftWidget) {
+        return (
+          <DraftsMultiAreaChart
+            variant={undefined} // because calling js component in ts
+            endDate={endDate}
+            startDate={startDate}
+            dataSelection={widget.dataSelection}
+            parameters={widget.parameters as object} // because calling js component in ts
+            height={undefined} // because calling js component in ts
+            popover={popover}
+            host={host}
+          />
+        );
+      }
       return (
         <StixCoreObjectsMultiAreaChart
           variant={undefined}
@@ -147,6 +256,20 @@ const DashboardEntitiesViz = ({
         />
       );
     case 'donut':
+      if (isDraftWidget) {
+        return (
+          <DraftsDonut
+            variant={undefined} // because calling js component in ts
+            endDate={endDate}
+            startDate={startDate}
+            dataSelection={widget.dataSelection}
+            parameters={widget.parameters as object} // because calling js component in ts
+            height={undefined} // because calling js component in ts
+            popover={popover}
+            host={host}
+          />
+        );
+      }
       return (
         <StixCoreObjectsDonut
           variant={undefined}
@@ -172,6 +295,20 @@ const DashboardEntitiesViz = ({
         />
       );
     case 'horizontal-bar':
+      if (isDraftWidget) {
+        return (
+          <DraftsHorizontalBars
+            variant={undefined} // because calling js component in ts
+            endDate={endDate}
+            startDate={startDate}
+            dataSelection={widget.dataSelection}
+            parameters={widget.parameters as object} // because calling js component in ts
+            height={undefined} // because calling js component in ts
+            popover={popover}
+            host={host}
+          />
+        );
+      }
       if (
         widget.dataSelection.length > 1
         && widget.dataSelection[0].attribute?.endsWith('_id')
