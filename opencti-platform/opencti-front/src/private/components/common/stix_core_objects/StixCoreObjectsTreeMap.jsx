@@ -126,6 +126,7 @@ const StixCoreObjectsTreeMap = ({
                 data={data}
                 groupBy={selection.attribute}
                 isDistributed={parameters.distributed}
+                mainColor={parameters.mainColor}
                 onMounted={setChart}
               />
             );

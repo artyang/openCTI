@@ -26,6 +26,17 @@ export const colors = (temp) => [
   C.grey[temp],
 ];
 
+export const widgetMainColorPalette = [
+  'blue', 'cyan', 'green', 'teal',
+  'amber', 'orange', 'red', 'purple',
+];
+
+export const resolveWidgetMainColor = (theme, key) => {
+  if (!key) return theme.palette.primary.main;
+  const shade = theme.palette.mode === 'dark' ? 400 : 600;
+  return C[key]?.[shade] ?? theme.palette.primary.main;
+};
+
 const toolbarOptions = {
   show: false,
   export: {
@@ -898,7 +909,9 @@ export const treeMapOptions = (
   formatter = null,
   legendPosition = 'bottom',
   distributed = false,
+  mainColor = null,
 ) => {
+  const resolvedMainColor = mainColor || theme.palette.primary.main;
   return {
     chart: {
       type: 'treemap',
@@ -913,7 +926,7 @@ export const treeMapOptions = (
     },
     colors: distributed
       ? colors(theme.palette.mode === 'dark' ? 400 : 600).filter((c) => !isColorCloseToWhite(c))
-      : [theme.palette.primary.main, ...colors(theme.palette.mode === 'dark' ? 400 : 600)],
+      : [resolvedMainColor, ...colors(theme.palette.mode === 'dark' ? 400 : 600)],
     fill: {
       opacity: 1,
     },

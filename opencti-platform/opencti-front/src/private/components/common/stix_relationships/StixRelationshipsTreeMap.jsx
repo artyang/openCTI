@@ -146,6 +146,7 @@ const StixRelationshipsTreeMap = ({
                 data={data}
                 groupBy={finalField}
                 isDistributed={parameters.distributed}
+                mainColor={parameters.mainColor}
                 onMounted={setChart}
               />
             );
