@@ -14,6 +14,16 @@ vi.mock('../../../src/config/conf', () => ({
   logApp: { info: vi.fn(), error: vi.fn(), warn: vi.fn() },
 }));
 
+vi.mock('../../../src/utils/authorizedMembers', () => ({
+  editAuthorizedMembers: vi.fn(),
+}));
+
+// storeLoadById is used to resolve the AUTHOR entity type.
+// Each test that needs AUTHOR resolution will configure the return value.
+vi.mock('../../../src/database/middleware-loader', () => ({
+  storeLoadById: vi.fn(),
+}));
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -158,5 +168,180 @@ describe('ActionRegistry.asyncBulkAction', () => {
     const callArgs = ctx.__createListTask.mock.calls[0][2];
     expect(callArgs.workflow_instance_id).toBe('instance-id');
     expect(callArgs.workflow_action_id).toBe('generated-slot-id');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// updateAuthorizedMembers — dynamic key resolution
+// ---------------------------------------------------------------------------
+
+describe('ActionRegistry.updateAuthorizedMembers', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  const makeUpdateCtx = (entityOverrides: Record<string, unknown> = {}) => ({
+    user: { id: 'user-id' },
+    entity: {
+      id: 'entity-id',
+      internal_id: 'entity-id',
+      entity_type: 'DraftWorkspace',
+      ...entityOverrides,
+    },
+    context: {},
+  });
+
+  it('passes static member IDs through unchanged', async () => {
+    const { draftWorkspaceEditAuthorizedMembers } = await import('../../../src/modules/draftWorkspace/draftWorkspace-domain');
+    const ctx = makeUpdateCtx();
+    const params = {
+      authorized_members: [{ id: 'static-user-id', access_right: 'view', groups_restriction_ids: [] }],
+    };
+    await ActionRegistry.updateAuthorizedMembers(ctx, params);
+    expect(draftWorkspaceEditAuthorizedMembers).toHaveBeenCalledWith(
+      ctx.context,
+      ctx.user,
+      'entity-id',
+      [{ id: 'static-user-id', access_right: 'view', groups_restriction_ids: [] }],
+    );
+  });
+
+  it('resolves AUTHOR to the created-by org ID when author is an Organization', async () => {
+    const { storeLoadById } = await import('../../../src/database/middleware-loader');
+    const { draftWorkspaceEditAuthorizedMembers } = await import('../../../src/modules/draftWorkspace/draftWorkspace-domain');
+    vi.mocked(storeLoadById).mockResolvedValue({ entity_type: 'Organization' } as any);
+
+    const ctx = makeUpdateCtx({ 'created-by': 'org-id' });
+    await ActionRegistry.updateAuthorizedMembers(ctx, {
+      authorized_members: [{ id: 'AUTHOR', access_right: 'edit', groups_restriction_ids: ['group-1'] }],
+    });
+    expect(draftWorkspaceEditAuthorizedMembers).toHaveBeenCalledWith(
+      ctx.context,
+      ctx.user,
+      'entity-id',
+      [{ id: 'org-id', access_right: 'edit', groups_restriction_ids: ['group-1'] }],
+    );
+  });
+
+  it('skips AUTHOR when created-by entity is not an Organization', async () => {
+    const { storeLoadById } = await import('../../../src/database/middleware-loader');
+    const { draftWorkspaceEditAuthorizedMembers } = await import('../../../src/modules/draftWorkspace/draftWorkspace-domain');
+    vi.mocked(storeLoadById).mockResolvedValue({ entity_type: 'Individual' } as any);
+
+    const ctx = makeUpdateCtx({ 'created-by': 'individual-id' });
+    await ActionRegistry.updateAuthorizedMembers(ctx, {
+      authorized_members: [{ id: 'AUTHOR', access_right: 'edit', groups_restriction_ids: [] }],
+    });
+    expect(draftWorkspaceEditAuthorizedMembers).toHaveBeenCalledWith(
+      ctx.context,
+      ctx.user,
+      'entity-id',
+      [],
+    );
+  });
+
+  it('skips AUTHOR when created-by field is absent', async () => {
+    const { draftWorkspaceEditAuthorizedMembers } = await import('../../../src/modules/draftWorkspace/draftWorkspace-domain');
+    const ctx = makeUpdateCtx(); // no 'created-by' field
+    await ActionRegistry.updateAuthorizedMembers(ctx, {
+      authorized_members: [{ id: 'AUTHOR', access_right: 'admin', groups_restriction_ids: [] }],
+    });
+    expect(draftWorkspaceEditAuthorizedMembers).toHaveBeenCalledWith(ctx.context, ctx.user, 'entity-id', []);
+  });
+
+  it('resolves CREATORS from creator_id array', async () => {
+    const { draftWorkspaceEditAuthorizedMembers } = await import('../../../src/modules/draftWorkspace/draftWorkspace-domain');
+    const ctx = makeUpdateCtx({ creator_id: ['user-a', 'user-b'] });
+    await ActionRegistry.updateAuthorizedMembers(ctx, {
+      authorized_members: [{ id: 'CREATORS', access_right: 'view', groups_restriction_ids: [] }],
+    });
+    expect(draftWorkspaceEditAuthorizedMembers).toHaveBeenCalledWith(
+      ctx.context,
+      ctx.user,
+      'entity-id',
+      [
+        { id: 'user-a', access_right: 'view', groups_restriction_ids: [] },
+        { id: 'user-b', access_right: 'view', groups_restriction_ids: [] },
+      ],
+    );
+  });
+
+  it('resolves PARTICIPANTS from object-participant array', async () => {
+    const { draftWorkspaceEditAuthorizedMembers } = await import('../../../src/modules/draftWorkspace/draftWorkspace-domain');
+    const ctx = makeUpdateCtx({ 'object-participant': ['p-1', 'p-2'] });
+    await ActionRegistry.updateAuthorizedMembers(ctx, {
+      authorized_members: [{ id: 'PARTICIPANTS', access_right: 'view', groups_restriction_ids: [] }],
+    });
+    expect(draftWorkspaceEditAuthorizedMembers).toHaveBeenCalledWith(
+      ctx.context,
+      ctx.user,
+      'entity-id',
+      [
+        { id: 'p-1', access_right: 'view', groups_restriction_ids: [] },
+        { id: 'p-2', access_right: 'view', groups_restriction_ids: [] },
+      ],
+    );
+  });
+
+  it('resolves ASSIGNEES from object-assignee array', async () => {
+    const { draftWorkspaceEditAuthorizedMembers } = await import('../../../src/modules/draftWorkspace/draftWorkspace-domain');
+    const ctx = makeUpdateCtx({ 'object-assignee': ['a-1'] });
+    await ActionRegistry.updateAuthorizedMembers(ctx, {
+      authorized_members: [{ id: 'ASSIGNEES', access_right: 'admin', groups_restriction_ids: [] }],
+    });
+    expect(draftWorkspaceEditAuthorizedMembers).toHaveBeenCalledWith(
+      ctx.context,
+      ctx.user,
+      'entity-id',
+      [{ id: 'a-1', access_right: 'admin', groups_restriction_ids: [] }],
+    );
+  });
+
+  it('calls editAuthorizedMembers for non-DraftWorkspace entities', async () => {
+    const { storeLoadById } = await import('../../../src/database/middleware-loader');
+    const { editAuthorizedMembers } = await import('../../../src/utils/authorizedMembers');
+    vi.mocked(storeLoadById).mockResolvedValue({ entity_type: 'Organization' } as any);
+
+    const ctx = makeUpdateCtx({ entity_type: 'Report', 'created-by': 'org-id' });
+    await ActionRegistry.updateAuthorizedMembers(ctx, {
+      authorized_members: [{ id: 'AUTHOR', access_right: 'view', groups_restriction_ids: [] }],
+    });
+    expect(editAuthorizedMembers).toHaveBeenCalledWith(
+      ctx.context,
+      ctx.user,
+      expect.objectContaining({
+        entityId: 'entity-id',
+        entityType: 'Report',
+        input: [{ id: 'org-id', access_right: 'view', groups_restriction_ids: [] }],
+      }),
+    );
+  });
+
+  it('resolves a mix of static and dynamic members', async () => {
+    const { storeLoadById } = await import('../../../src/database/middleware-loader');
+    const { draftWorkspaceEditAuthorizedMembers } = await import('../../../src/modules/draftWorkspace/draftWorkspace-domain');
+    vi.mocked(storeLoadById).mockResolvedValue({ entity_type: 'Organization' } as any);
+
+    const ctx = makeUpdateCtx({
+      'created-by': 'org-id',
+      'object-participant': ['p-1'],
+    });
+    await ActionRegistry.updateAuthorizedMembers(ctx, {
+      authorized_members: [
+        { id: 'static-user', access_right: 'admin', groups_restriction_ids: [] },
+        { id: 'AUTHOR', access_right: 'edit', groups_restriction_ids: ['g-1'] },
+        { id: 'PARTICIPANTS', access_right: 'view', groups_restriction_ids: [] },
+      ],
+    });
+    expect(draftWorkspaceEditAuthorizedMembers).toHaveBeenCalledWith(
+      ctx.context,
+      ctx.user,
+      'entity-id',
+      [
+        { id: 'static-user', access_right: 'admin', groups_restriction_ids: [] },
+        { id: 'org-id', access_right: 'edit', groups_restriction_ids: ['g-1'] },
+        { id: 'p-1', access_right: 'view', groups_restriction_ids: [] },
+      ],
+    );
   });
 });
