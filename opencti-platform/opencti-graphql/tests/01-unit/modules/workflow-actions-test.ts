@@ -10,9 +10,13 @@ vi.mock('../../../src/schema/identifier', () => ({
   generateInternalId: vi.fn().mockReturnValue('generated-slot-id'),
 }));
 
-vi.mock('../../../src/config/conf', () => ({
-  logApp: { info: vi.fn(), error: vi.fn(), warn: vi.fn() },
-}));
+vi.mock('../../../src/config/conf', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../src/config/conf')>();
+  return {
+    ...actual,
+    logApp: { info: vi.fn(), error: vi.fn(), warn: vi.fn() },
+  };
+});
 
 vi.mock('../../../src/utils/authorizedMembers', () => ({
   editAuthorizedMembers: vi.fn(),
@@ -343,5 +347,178 @@ describe('ActionRegistry.updateAuthorizedMembers', () => {
         { id: 'p-1', access_right: 'view', groups_restriction_ids: [] },
       ],
     );
+  });
+
+  // ── scalar (non-array) field values ────────────────────────────────────────
+
+  it('resolves CREATORS from a scalar creator_id string', async () => {
+    const { draftWorkspaceEditAuthorizedMembers } = await import('../../../src/modules/draftWorkspace/draftWorkspace-domain');
+    const ctx = makeUpdateCtx({ creator_id: 'single-user' });
+    await ActionRegistry.updateAuthorizedMembers(ctx, {
+      authorized_members: [{ id: 'CREATORS', access_right: 'view', groups_restriction_ids: [] }],
+    });
+    expect(draftWorkspaceEditAuthorizedMembers).toHaveBeenCalledWith(
+      ctx.context, ctx.user, 'entity-id',
+      [{ id: 'single-user', access_right: 'view', groups_restriction_ids: [] }],
+    );
+  });
+
+  it('resolves ASSIGNEES from a scalar object-assignee string', async () => {
+    const { draftWorkspaceEditAuthorizedMembers } = await import('../../../src/modules/draftWorkspace/draftWorkspace-domain');
+    const ctx = makeUpdateCtx({ 'object-assignee': 'a-scalar' });
+    await ActionRegistry.updateAuthorizedMembers(ctx, {
+      authorized_members: [{ id: 'ASSIGNEES', access_right: 'view', groups_restriction_ids: [] }],
+    });
+    expect(draftWorkspaceEditAuthorizedMembers).toHaveBeenCalledWith(
+      ctx.context, ctx.user, 'entity-id',
+      [{ id: 'a-scalar', access_right: 'view', groups_restriction_ids: [] }],
+    );
+  });
+
+  it('resolves PARTICIPANTS from a scalar object-participant string', async () => {
+    const { draftWorkspaceEditAuthorizedMembers } = await import('../../../src/modules/draftWorkspace/draftWorkspace-domain');
+    const ctx = makeUpdateCtx({ 'object-participant': 'p-scalar' });
+    await ActionRegistry.updateAuthorizedMembers(ctx, {
+      authorized_members: [{ id: 'PARTICIPANTS', access_right: 'edit', groups_restriction_ids: [] }],
+    });
+    expect(draftWorkspaceEditAuthorizedMembers).toHaveBeenCalledWith(
+      ctx.context, ctx.user, 'entity-id',
+      [{ id: 'p-scalar', access_right: 'edit', groups_restriction_ids: [] }],
+    );
+  });
+
+  // ── storeLoadById error path ───────────────────────────────────────────────
+
+  it('skips AUTHOR when storeLoadById rejects', async () => {
+    const { storeLoadById } = await import('../../../src/database/middleware-loader');
+    const { draftWorkspaceEditAuthorizedMembers } = await import('../../../src/modules/draftWorkspace/draftWorkspace-domain');
+    vi.mocked(storeLoadById).mockRejectedValue(new Error('DB unavailable'));
+    const ctx = makeUpdateCtx({ 'created-by': 'some-id' });
+    await ActionRegistry.updateAuthorizedMembers(ctx, {
+      authorized_members: [{ id: 'AUTHOR', access_right: 'edit', groups_restriction_ids: [] }],
+    });
+    expect(draftWorkspaceEditAuthorizedMembers).toHaveBeenCalledWith(ctx.context, ctx.user, 'entity-id', []);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// log action
+// ---------------------------------------------------------------------------
+
+describe('ActionRegistry.log', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('logs with the provided message', async () => {
+    const { logApp } = await import('../../../src/config/conf');
+    const ctx = makeContext();
+    await ActionRegistry.log(ctx, { message: 'hello test' });
+    expect(logApp.info).toHaveBeenCalledWith(expect.stringContaining('hello test'));
+  });
+
+  it('logs a fallback when no message is provided', async () => {
+    const { logApp } = await import('../../../src/config/conf');
+    const ctx = makeContext();
+    await ActionRegistry.log(ctx, {});
+    expect(logApp.info).toHaveBeenCalledWith(expect.stringContaining('No message'));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// validateDraft action
+// ---------------------------------------------------------------------------
+
+describe('ActionRegistry.validateDraft', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('calls validateDraftWorkspace with entity id, user and context', async () => {
+    const { validateDraftWorkspace } = await import('../../../src/modules/draftWorkspace/draftWorkspace-domain');
+    const ctx = makeContext({
+      entity: { id: 'draft-id', internal_id: 'draft-id', entity_type: 'DraftWorkspace' },
+    });
+    await ActionRegistry.validateDraft(ctx, undefined);
+    expect(validateDraftWorkspace).toHaveBeenCalledWith(ctx.context, ctx.user, 'draft-id');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// asyncBulkAction — additional branch coverage
+// ---------------------------------------------------------------------------
+
+describe('ActionRegistry.asyncBulkAction (extra branches)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('falls back to organizationIds for SHARE when shareOrganizationIds is absent', async () => {
+    const ctx = makeContext({ runtimeParams: { organizationIds: ['org-fallback'] } });
+    const params = { scope: 'KNOWLEDGE', actions: [{ type: 'SHARE', context: { values: [] } }] };
+    await ActionRegistry.asyncBulkAction(ctx, params);
+    const callArgs = ctx.__createListTask.mock.calls[0][2];
+    expect(callArgs.actions[0].context.values).toEqual(['org-fallback']);
+  });
+
+  it('falls back to organizationIds for UNSHARE when unshareOrganizationIds is absent', async () => {
+    const ctx = makeContext({ runtimeParams: { organizationIds: ['org-fallback'] } });
+    const params = { scope: 'KNOWLEDGE', actions: [{ type: 'UNSHARE', context: { values: [] } }] };
+    await ActionRegistry.asyncBulkAction(ctx, params);
+    const callArgs = ctx.__createListTask.mock.calls[0][2];
+    expect(callArgs.actions[0].context.values).toEqual(['org-fallback']);
+  });
+
+  it('does not inject org IDs when runtimeParams has none and context.values is empty', async () => {
+    const ctx = makeContext({ runtimeParams: {} });
+    const params = { scope: 'KNOWLEDGE', actions: [{ type: 'SHARE', context: { values: [] } }] };
+    await ActionRegistry.asyncBulkAction(ctx, params);
+    const callArgs = ctx.__createListTask.mock.calls[0][2];
+    // orgIds is [] so the condition `orgIds.length > 0` is false — original action returned unchanged
+    expect(callArgs.actions[0].context.values).toEqual([]);
+  });
+
+  it('produces empty ids[] when entity has no id', async () => {
+    const ctx = makeContext({ entity: { entity_type: 'Incident' } });
+    await ActionRegistry.asyncBulkAction(ctx, defaultParams);
+    const callArgs = ctx.__createListTask.mock.calls[0][2];
+    expect(callArgs.ids).toEqual([]);
+  });
+
+  it('defaults _failOnAnyError to true when failOnAnyError is not in params', async () => {
+    const ctx = makeContext();
+    const params = { scope: 'KNOWLEDGE', actions: [{ type: 'SHARE', context: { values: ['o'] } }] };
+    await ActionRegistry.asyncBulkAction(ctx, params);
+    expect(ctx.pendingAsyncSlots[0]._failOnAnyError).toBe(true);
+  });
+
+  it('respects explicit failOnAnyError: false', async () => {
+    const ctx = makeContext();
+    const params = { scope: 'KNOWLEDGE', actions: [{ type: 'SHARE', context: { values: ['o'] } }], failOnAnyError: false };
+    await ActionRegistry.asyncBulkAction(ctx, params);
+    expect(ctx.pendingAsyncSlots[0]._failOnAnyError).toBe(false);
+  });
+
+  it('uses a fallback description when description param is absent', async () => {
+    const ctx = makeContext();
+    const params = { scope: 'KNOWLEDGE', actions: [{ type: 'SHARE', context: { values: ['o'] } }] };
+    await ActionRegistry.asyncBulkAction(ctx, params);
+    const callArgs = ctx.__createListTask.mock.calls[0][2];
+    expect(callArgs.description).toBe('Workflow async bulk action');
+  });
+
+  it('uses the provided description when set', async () => {
+    const ctx = makeContext();
+    const params = { scope: 'KNOWLEDGE', description: 'my desc', actions: [{ type: 'SHARE', context: { values: ['o'] } }] };
+    await ActionRegistry.asyncBulkAction(ctx, params);
+    const callArgs = ctx.__createListTask.mock.calls[0][2];
+    expect(callArgs.description).toBe('my desc');
+  });
+
+  it('does not set draft_context for non-DraftWorkspace entities', async () => {
+    const ctx = makeContext();
+    await ActionRegistry.asyncBulkAction(ctx, defaultParams);
+    const [taskContext] = ctx.__createListTask.mock.calls[0];
+    expect(taskContext.draft_context).toBeUndefined();
   });
 });
